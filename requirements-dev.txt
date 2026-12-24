@@ -1,0 +1,2 @@
+-r skills/pool-bancario/scripts/requirements.txt
+pytest>=8
