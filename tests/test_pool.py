@@ -6,6 +6,7 @@ from decimal import Decimal as D
 
 import openpyxl
 import pytest
+import xlwt
 
 import calcular
 import excel
@@ -215,6 +216,73 @@ def test_extractos_solapados_no_duplican():
     av = []
     h = unir([extracto(b, c), extracto(a, b)], "x", av)
     assert [m.saldo for m in h.movs] == [10, 15, 16] and not av
+
+
+# --- Formatos de descarga de bancos. Los archivos son inventados ---
+
+def xls(ruta, filas):
+    wb = xlwt.Workbook()
+    hoja, dia = wb.add_sheet("Movimientos"), xlwt.easyxf(num_format_str="dd/mm/yyyy")
+    for i, fila in enumerate(filas):
+        for j, v in enumerate(fila):
+            hoja.write(i, j, v, *([dia] if isinstance(v, date) else []))
+    wb.save(str(ruta))
+
+
+def test_xls_antiguo_con_texto_en_dos_columnas(tmp_path):
+    xls(tmp_path / "a.xls", [["Movimientos de la cuenta " + ej.NORTE], ["Importes en euros"], ["Fecha", "Fecha valor", "Movimiento", "Más datos", "Importe", "Saldo"],
+                             [date(2026, 6, 2), date(2026, 6, 3), "CUOTA PRESTAMO", "PRES.901", -4.5, 5.5], [date(2026, 6, 1), date(2026, 6, 1), "INGRESO", "", 10.0, 10.0]])
+    av = []
+    [e] = leer_carpeta(tmp_path, av)
+    assert not av and mismo_numero(e.iban, ej.NORTE)
+    assert [(m.fecha, m.fecha_valor, m.concepto, m.importe, m.saldo) for m in e.movs] == [
+        (date(2026, 6, 1), date(2026, 6, 1), "INGRESO", 10, 10), (date(2026, 6, 2), date(2026, 6, 3), "CUOTA PRESTAMO PRES.901", D("-4.5"), D("5.5"))]
+
+
+def test_xls_que_es_xlsx_y_xls_roto(tmp_path):
+    wb = openpyxl.Workbook()
+    for f in (CAB, ["01/06/2026", "A", 1, 1]):
+        wb.active.append(f)
+    wb.save(tmp_path / "a.xlsx")
+    (tmp_path / "a.xlsx").rename(tmp_path / "a.xls")
+    (tmp_path / "b.xls").write_bytes(b"\xd0\xcf\x11\xe0roto")
+    (tmp_path / "c.xls").write_text("<table></table>")
+    av = []
+    assert len(leer_carpeta(tmp_path, av)) == 1 and [a.doc for a in av] == ["b.xls", "c.xls"]
+
+
+@pytest.mark.parametrize("cab,fila", [
+    (["F. CONTABLE", "F. VALOR", "CÓDIGO", "CONCEPTO", "BENEFICIARIO/ORDENANTE", "OBSERVACIONES", "IMPORTE", "SALDO"], ["02/06/2026", "03/06/2026", "00123", "A", "B", "", 1, 1]),
+    (["F. Operativa", "Concepto", "F. Valor", "Importe", "Saldo"], ["02/06/2026", "A B", "03/06/2026", 1, 1]),
+    (["Fecha valor", "Fecha", "Concepto", "Importe", "Saldo"], ["03/06/2026", "02/06/2026", "A B", 1, 1]),
+    (CAB, [46175, "A B", 1, 1])])
+def test_cabeceras_y_fechas_de_varios_bancos(cab, fila):
+    av = []
+    [e] = leer_tabla([["Titular", "X"], [], [None] * 2, cab, fila], "x", av)
+    assert not av and (e.movs[0].fecha, e.movs[0].concepto) == (date(2026, 6, 2), "A B")
+
+
+def test_iban_en_el_nombre_del_archivo():
+    [e] = leer_tabla([CAB, ["01/06/2026", "A", 1, 1]], f"Movimientos_{ej.NORTE}_30112026.xlsx", [])
+    assert mismo_numero(e.iban, ej.NORTE)
+
+
+def test_mismo_movimiento_en_dos_formatos_no_se_duplica():
+    av = []
+    h = unir([extracto(mov(date(2026, 6, 1), 10, 10, "TRANSF")), extracto(mov(date(2026, 6, 1), 10, 10, "TRANSFERENCIA DE X"))], "x", av)
+    assert len(h.movs) == 1 and not av
+
+
+def test_fecha_de_operacion_desordenada():
+    """Un pago con tarjeta del sábado puede salir el lunes, detrás de otros más nuevos."""
+    filas = [["08/06/2026", "C", 1, 13], ["06/06/2026", "TARJETA", 2, 12], ["08/06/2026", "A", 10, 10]]
+    for orden in (filas, filas[::-1]):
+        av = []
+        h = unir(leer_tabla([CAB, *orden], "x", av), "x", av)
+        assert not av and [m.saldo for m in h.movs] == [10, 12, 13] and h.saldo(date(2026, 6, 8)) == 13
+    av = []
+    h = unir(leer_tabla([CAB, *filas[1:]], "x", av), "x", av)
+    assert not av and h.fin == date(2026, 6, 8) and h.saldo(h.fin) == 12
 
 
 def test_falta_un_mes_avisa():

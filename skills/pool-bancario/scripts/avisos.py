@@ -26,7 +26,7 @@ def revisar(pool, fin, cuadros, avisos, uso_max=80, dias_venc=90):
         if h.saldo(dia) is None:
             pon("critico", "SIN_EXTRACTO", quien, "No hay extracto de esta cuenta para esa fecha. No está en el pool.")
         elif (dia - h.fin).days > DIAS_SIN_EXTRACTO:
-            pon("atencion", "EXTRACTO_ANTIGUO", quien, f"El último dato es del {fecha_es(h.fin)}. Descarga un extracto más reciente.")
+            pon("atencion", "EXTRACTO_ANTIGUO", quien, f"El último dato es del {fecha_es(h.fin)}. Descarga un extracto más reciente. Si desde entonces no se ha movido, está bien.")
     for c, s in pool.saldos:
         if s is not None and s < 0:
             pon("critico", "DESCUBIERTO", f"{c.banco} · {c.nombre}", f"La cuenta está en {euros(s)} €. Si es una póliza, ponla en la hoja Pólizas.", "Cuenta en descubierto")

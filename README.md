@@ -4,7 +4,7 @@ Un panel con todo lo que tu empresa tiene y debe en sus bancos: saldos, pólizas
 
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
-> **Proyecto en desarrollo (versión 0.1).** Probado con una empresa ficticia. Todavía no se ha probado con extractos reales. Revisa el resultado antes de enviarlo a un banco.
+> **Proyecto en desarrollo (versión 0.1).** Probado con empresas ficticias y con archivos inventados que imitan las descargas de varios bancos. Todavía no se ha probado con extractos reales. Revisa el resultado antes de enviarlo a un banco.
 
 ## Qué es un pool bancario
 
@@ -30,7 +30,7 @@ Es la lista de toda la financiación de una empresa: con qué banco, cuánto lí
 
 | Qué | De dónde sale | Cada cuánto |
 | --- | --- | --- |
-| Extractos | Tu banca online: Norma 43, CSV o Excel `.xlsx`, con saldo | Cada mes o cada semana |
+| Extractos | Tu banca online: Norma 43, CSV o Excel (`.xls` o `.xlsx`), con saldo | Cada mes o cada semana |
 | `financiacion.xlsx` | Tus contratos y recibos: límites, intereses, vencimientos | Una vez, y al cambiar algo |
 
 El extracto no trae el límite, el interés ni el vencimiento. Por eso hace falta el Excel.
@@ -87,7 +87,7 @@ Deja los extractos de los meses anteriores: con más historia se comprueban los 
 ## Lo que no hace
 
 - No se conecta a los bancos: los extractos los descargas tú.
-- No lee extractos en PDF ni en `.xls` antiguo.
+- No lee extractos en PDF.
 - No lee los contratos: los datos los pones tú en el Excel. Claude puede ayudarte y tú lo revisas.
 - No sigue solo los cambios del interés variable: cuando cambie la cuota, actualiza el Excel. Si la cuota no coincide, avisa.
 - Solo euros.

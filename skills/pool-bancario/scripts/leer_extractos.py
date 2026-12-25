@@ -1,12 +1,13 @@
-"""Lee extractos bancarios en Norma 43, CSV y Excel (.xlsx) y los une por cuenta.
+"""Lee extractos bancarios en Norma 43, CSV y Excel (.xls y .xlsx) y los une por cuenta.
 
 Los importes negativos son salidas de dinero. Un saldo negativo es dinero que se debe al banco.
 """
 import csv
+import io
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import openpyxl
 
 from comun import Aviso, columna, euros, fecha, ignorable, importe, norm, solo_alnum
 
-IBAN = re.compile(r"\bES\d{2}(?:[\s-]?\d{4}){5}\b", re.I)
+IBAN = re.compile(r"(?<![A-Z0-9])ES\d{2}(?:[\s-]?\d{4}){5}(?!\d)", re.I)  # en el nombre del archivo puede ir entre guiones bajos
 # Conceptos comunes de la Norma 43, para movimientos sin texto
 CONCEPTOS_43 = {"01": "Reintegro", "02": "Ingreso", "03": "Recibo domiciliado", "04": "Transferencia", "05": "Cuota de préstamo",
                 "06": "Remesa de efectos", "09": "Operación de valores", "12": "Tarjeta", "14": "Devolución",
@@ -31,7 +32,8 @@ class Movimiento:
 
     @property
     def clave(self):
-        return (self.fecha, norm(self.concepto), self.importe, self.saldo)
+        """Sin el concepto: el mismo movimiento trae otro texto en Norma 43 que en Excel."""
+        return (self.fecha, self.importe, self.saldo)
 
 
 @dataclass
@@ -157,7 +159,14 @@ def _filas_csv(texto):
 
 def _es_cabecera(fila):
     n = " ".join(norm(c) for c in fila)
-    return "fecha" in n and ("importe" in n or ("cargo" in n and "abono" in n) or ("debe" in n and "haber" in n))
+    return ("fecha" in n or re.search(r"\bf\. ?(oper|cont|valor)", n)) and ("importe" in n or ("cargo" in n and "abono" in n) or ("debe" in n and "haber" in n))
+
+
+def _dia(valor):
+    """Fecha de una celda. Excel también la puede dar como número de días (46356 es el 30/11/2026)."""
+    if isinstance(valor, (int, float)) and 36526 <= valor < 73051:  # de 2000 a 2099
+        return date(1899, 12, 30) + timedelta(int(valor))
+    return fecha(valor)
 
 
 def leer_tabla(filas, nombre, avisos):
@@ -166,9 +175,12 @@ def leer_tabla(filas, nombre, avisos):
         avisos.append(Aviso("critico", "NO_LEIDO", nombre, "No encuentro una cabecera con Fecha, Concepto, Importe (o Cargo y Abono) y Saldo."))
         return []
     cab = filas[ini]
-    i_f = columna(cab, "fecha oper", "f. oper", "fecha mov", "fecha cont", "fecha")
-    i_v = columna(cab, "fecha valor", "f. valor")
+    i_v = columna(cab, "fecha valor", "f. valor", "f.valor")
+    sin_valor = [None if i == i_v else c for i, c in enumerate(cab)]
+    i_f = columna(sin_valor, "fecha oper", "f. oper", "f.oper", "fecha mov", "fecha cont", "f. cont", "f.cont", "fecha")
     i_c = columna(cab, "concepto", "descripcion", "detalle", "movimiento")
+    # Algunos bancos reparten el texto en varias columnas
+    textos = [i_c] + [i for i in (columna(cab, t) for t in ("mas datos", "beneficiario", "observaciones")) if i is not None and i != i_c]
     i_i, i_s = columna(cab, "importe"), columna(cab, "saldo")
     i_cargo, i_abono = columna(cab, "cargo", "debe"), columna(cab, "abono", "haber")
     if i_f is None or i_c is None or (i_i is None and (i_cargo is None or i_abono is None)):
@@ -183,7 +195,7 @@ def leer_tabla(filas, nombre, avisos):
 
     movs = []
     for n, f in enumerate(filas[ini + 1:], ini + 2):
-        d = fecha(celda(f, i_f))
+        d = _dia(celda(f, i_f))
         try:
             saldo = importe(celda(f, i_s))
             if i_i is not None:
@@ -201,7 +213,7 @@ def leer_tabla(filas, nombre, avisos):
         if d is None or imp is None or saldo is None:
             avisos.append(Aviso("critico", "NO_LEIDO", nombre, f"Fila {n}: falta la fecha, el importe o el saldo. No se ha usado este archivo."))
             return []
-        movs.append(Movimiento(d, " ".join(str(celda(f, i_c) or "").split()), imp, saldo, fecha(celda(f, i_v))))
+        movs.append(Movimiento(d, " ".join(" ".join(str(celda(f, i) or "") for i in textos).split()), imp, saldo, _dia(celda(f, i_v))))
     if not movs:
         avisos.append(Aviso("atencion", "SIN_MOVIMIENTOS", nombre, "El extracto no tiene movimientos."))
         return []
@@ -216,10 +228,28 @@ def _saltos(movs):
 
 
 def _del_antiguo_al_nuevo(movs):
-    """Muchos bancos ponen lo más nuevo arriba. Manda la fecha y, si todo es del mismo día, la cadena de saldos."""
-    if movs[0].fecha != movs[-1].fecha:
-        return movs[::-1] if movs[0].fecha > movs[-1].fecha else movs
-    return min(movs, movs[::-1], key=_saltos)
+    """Muchos bancos ponen lo más nuevo arriba. Manda la cadena de saldos y, si no aclara nada, la fecha."""
+    return min(movs, movs[::-1], key=lambda ms: (_saltos(ms), ms[0].fecha > ms[-1].fecha))
+
+
+def _filas_xls(datos):
+    """Primera hoja de un .xls antiguo."""
+    import xlrd  # aquí, para que sin ella se lea todo lo demás
+    libro = xlrd.open_workbook(file_contents=datos, logfile=io.StringIO())
+
+    def valor(c):
+        if c.ctype == xlrd.XL_CELL_DATE:
+            return xlrd.xldate_as_datetime(c.value, libro.datemode)
+        return "#ERROR" if c.ctype == xlrd.XL_CELL_ERROR else c.value
+    return [[valor(c) for c in fila] for fila in libro.sheet_by_index(0).get_rows()]
+
+
+def _filas_excel(datos):
+    """El tipo lo dice el contenido: hay bancos que llaman .xls a un .xlsx."""
+    if datos.startswith(b"\xd0\xcf\x11\xe0"):
+        return _filas_xls(datos)
+    libro = openpyxl.load_workbook(io.BytesIO(datos), data_only=True)
+    return [list(f) for f in libro.worksheets[0].iter_rows(values_only=True)]
 
 
 def leer_carpeta(carpeta, avisos):
@@ -234,13 +264,15 @@ def leer_carpeta(carpeta, avisos):
         ext = ruta.suffix.lower()
         if ruta.is_dir():
             avisos.append(Aviso("critico", "NO_LEIDO", ruta.name, "Es una subcarpeta y no se leen. Saca los extractos a extractos/."))
-        elif ext in (".xlsx", ".xlsm"):
+        elif ext in (".xls", ".xlsx", ".xlsm"):
             try:
-                libro = openpyxl.load_workbook(ruta, data_only=True)
+                filas = _filas_excel(ruta.read_bytes())
+            except ImportError:
+                avisos.append(Aviso("critico", "NO_LEIDO", ruta.name, "Para leer archivos .xls falta una librería. Instálala con: python -m pip install xlrd"))
+                continue
             except Exception:
                 avisos.append(Aviso("critico", "NO_LEIDO", ruta.name, "No se puede abrir. Ábrelo en Excel y guárdalo como .xlsx."))
                 continue
-            filas = [list(f) for f in libro.worksheets[0].iter_rows(values_only=True)]
             extractos += leer_tabla(filas, ruta.name, avisos)
         elif ext in (".csv", ".n43", ".q43", ".c43", ".txt", ".aeb", ".43", ""):
             texto = _texto(ruta)
@@ -249,7 +281,7 @@ def leer_carpeta(carpeta, avisos):
             else:
                 extractos += leer_tabla(_filas_csv(texto), ruta.name, avisos)
         else:
-            avisos.append(Aviso("critico", "NO_LEIDO", ruta.name, f"No leo archivos {ext}. Vale Norma 43, CSV o Excel .xlsx."))
+            avisos.append(Aviso("critico", "NO_LEIDO", ruta.name, f"No leo archivos {ext}. Vale Norma 43, CSV o Excel."))
     return extractos
 
 
@@ -266,8 +298,12 @@ def unir(extractos, nombre, avisos):
             if en_este[m.clave] > vistos[m.clave]:
                 movs.append(m)
         vistos |= en_este
-    movs.sort(key=lambda m: m.fecha)
-    h = Historia(movs, extractos[0].inicio, max(e.fin for e in extractos), extractos[0].saldo_inicial)
+    if _saltos(movs):
+        movs.sort(key=lambda m: m.fecha)
+    # Si los saldos encadenan, el orden del banco es bueno aunque un pago con tarjeta lleve fecha de días antes
+    for a, b in zip(movs, movs[1:]):
+        b.fecha = max(a.fecha, b.fecha)
+    h = Historia(movs, extractos[0].inicio, max([e.fin for e in extractos] + [m.fecha for m in movs[-1:]]), extractos[0].saldo_inicial)
     previo = h.saldo_inicial
     for m in movs:
         if previo + m.importe != m.saldo:
